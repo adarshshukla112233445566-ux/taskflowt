@@ -1,0 +1,1366 @@
+/* ==========================================================================
+   TaskFlow Pro — script.js
+   Vanilla JavaScript (ES6+) task manager with LocalStorage persistence.
+   Features: CRUD, categories, filters, sort, search, drag & drop,
+   bulk actions, calendar, timers, achievements, streaks, notifications,
+   export/import, themes, confetti.
+   ========================================================================== */
+
+(() => {
+  "use strict";
+
+  /* ---------- Constants ---------- */
+  const STORAGE_KEY   = "taskflow.tasks.v1";
+  const CATS_KEY      = "taskflow.categories.v1";
+  const SETTINGS_KEY  = "taskflow.settings.v1";
+  const STATS_KEY     = "taskflow.stats.v1";
+  const STATE_KEY     = "taskflow.state.v1";
+
+  const DEFAULT_CATS = [
+    { id: "personal", name: "Personal", color: "#5B8DFF" },
+    { id: "work",     name: "Work",     color: "#FF6B4A" },
+    { id: "study",    name: "Study",    color: "#4ADE9F" },
+    { id: "health",   name: "Health",   color: "#F0506E" },
+  ];
+
+  const SWATCH_COLORS = ["#FF6B4A","#F5A524","#4ADE9F","#5B8DFF","#8B5CF6","#EC4899","#84CC16","#F0506E","#22D3EE","#FCD34D"];
+  const ACCENT_OPTIONS = [
+    { key: "coral",   color: "#FF6B4A" },
+    { key: "emerald", color: "#10B981" },
+    { key: "sky",     color: "#3B82F6" },
+    { key: "rose",    color: "#EC4899" },
+    { key: "lime",    color: "#84CC16" },
+    { key: "violet",  color: "#8B5CF6" },
+  ];
+
+  const LEVELS = [
+    { min: 0,    name: "Newbie" },
+    { min: 100,  name: "Apprentice" },
+    { min: 300,  name: "Producer" },
+    { min: 700,  name: "Achiever" },
+    { min: 1500, name: "Master" },
+    { min: 3000, name: "Legend" },
+  ];
+
+  const ACHIEVEMENTS = [
+    { id: "first_task",   name: "First Step",    desc: "Create your first task",           icon: "fa-flag-checkered", check: (s) => s.totalCreated >= 1 },
+    { id: "ten_tasks",    name: "Getting Going", desc: "Complete 10 tasks",                icon: "fa-forward",        check: (s) => s.totalCompleted >= 10 },
+    { id: "fifty_tasks",  name: "Half a Ton",    desc: "Complete 50 tasks",                icon: "fa-bolt",           check: (s) => s.totalCompleted >= 50 },
+    { id: "hundred_tasks",name: "Century",       desc: "Complete 100 tasks",               icon: "fa-crown",          check: (s) => s.totalCompleted >= 100 },
+    { id: "streak_3",     name: "On Fire",       desc: "3-day streak",                     icon: "fa-fire",           check: (s) => s.bestStreak >= 3 },
+    { id: "streak_7",     name: "Week Warrior",  desc: "7-day streak",                     icon: "fa-fire-flame-curved", check: (s) => s.bestStreak >= 7 },
+    { id: "streak_30",    name: "Unstoppable",   desc: "30-day streak",                    icon: "fa-mountain",       check: (s) => s.bestStreak >= 30 },
+    { id: "early_bird",   name: "Early Bird",    desc: "Complete a task before 8 AM",      icon: "fa-sun",            check: (s) => s.earlyBird },
+    { id: "night_owl",    name: "Night Owl",     desc: "Complete a task after 10 PM",      icon: "fa-moon",           check: (s) => s.nightOwl },
+    { id: "high_five",    name: "High Priority", desc: "Complete 5 high-priority tasks",   icon: "fa-triangle-exclamation", check: (s) => s.highDone >= 5 },
+    { id: "focused",      name: "Focused",       desc: "Finish a Pomodoro session",        icon: "fa-stopwatch",      check: (s) => s.pomoDone >= 1 },
+    { id: "organized",    name: "Organized",     desc: "Create 3 categories",              icon: "fa-layer-group",    check: (s) => s.catsCreated >= 3 },
+  ];
+
+  const QUOTES = [
+    { q: "The secret of getting ahead is getting started.", a: "Mark Twain" },
+    { q: "Focus is a matter of deciding what things you're not going to do.", a: "John Carmack" },
+    { q: "You don't have to be great to start, but you have to start to be great.", a: "Zig Ziglar" },
+    { q: "Small daily improvements are the key to staggering long-term results.", a: "James Clear" },
+    { q: "Do the hard jobs first. The easy jobs will take care of themselves.", a: "Dale Carnegie" },
+    { q: "Discipline is choosing between what you want now and what you want most.", a: "Abraham Lincoln" },
+    { q: "It always seems impossible until it's done.", a: "Nelson Mandela" },
+    { q: "Well done is better than well said.", a: "Benjamin Franklin" },
+    { q: "Action is the foundational key to all success.", a: "Pablo Picasso" },
+    { q: "The way to get started is to quit talking and begin doing.", a: "Walt Disney" },
+    { q: "Progress, not perfection.", a: "Anonymous" },
+    { q: "Simplicity is the ultimate sophistication.", a: "Leonardo da Vinci" },
+  ];
+
+  const TIPS = [
+    "Break big tasks into small, doable steps. Momentum beats motivation.",
+    "Use the 2-minute rule — if it takes under 2 minutes, do it now.",
+    "Batch similar tasks together to reduce context switching.",
+    "Block your calendar for deep work — treat focus like a meeting.",
+    "Review tomorrow's top 3 tasks before ending the day.",
+    "Set a Pomodoro (25 min focus, 5 min break). Repeat 4 times, then rest.",
+    "Say no more often. Every yes has an opportunity cost.",
+    "Do the hardest thing first. Eat the frog!",
+    "Progress bar > perfect plan. Ship something today.",
+    "Celebrate small wins — dopamine builds the habit.",
+  ];
+
+  /* ---------- Utilities ---------- */
+  const $ = (sel, ctx = document) => ctx.querySelector(sel);
+  const $$ = (sel, ctx = document) => Array.from(ctx.querySelectorAll(sel));
+
+  const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+
+  const load = (k, fallback) => {
+    try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : fallback; }
+    catch { return fallback; }
+  };
+  const save = (k, v) => localStorage.setItem(k, JSON.stringify(v));
+
+  const escapeHtml = (str = "") => str.replace(/[&<>"']/g, (c) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
+
+  const fmtDate = (iso) => {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (isNaN(d)) return "";
+    const now = new Date();
+    const sameYear = d.getFullYear() === now.getFullYear();
+    return d.toLocaleDateString(undefined, { month: "short", day: "numeric", ...(sameYear ? {} : { year: "numeric" }) });
+  };
+  const fmtTime = (t) => t || "";
+  const fmtDateTime = (iso) => {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (isNaN(d)) return "";
+    return d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  };
+  const todayISO = () => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+  };
+  const dueTimestamp = (task) => {
+    if (!task.dueDate) return null;
+    const t = task.dueTime || "23:59";
+    return new Date(`${task.dueDate}T${t}`).getTime();
+  };
+  const isOverdue = (task) => {
+    if (task.completed || task.archived || task.trashed) return false;
+    const ts = dueTimestamp(task); if (!ts) return false;
+    return ts < Date.now();
+  };
+  const isToday = (isoDate) => isoDate === todayISO();
+  const isTomorrow = (isoDate) => {
+    const d = new Date(); d.setDate(d.getDate() + 1);
+    return isoDate === `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+  };
+  const isThisWeek = (isoDate) => {
+    if (!isoDate) return false;
+    const d = new Date(isoDate); const now = new Date();
+    const start = new Date(now); start.setDate(now.getDate() - now.getDay()); start.setHours(0,0,0,0);
+    const end = new Date(start); end.setDate(start.getDate() + 7);
+    return d >= start && d < end;
+  };
+
+  /* ---------- State ---------- */
+  const state = {
+    tasks: load(STORAGE_KEY, []),
+    categories: load(CATS_KEY, DEFAULT_CATS),
+    settings: Object.assign({
+      theme: "dark",
+      accent: "coral",
+      fontSize: "md",
+      anim: "normal",
+      notifications: false,
+      confetti: true,
+      sounds: false,
+      dailyGoal: 5,
+    }, load(SETTINGS_KEY, {})),
+    stats: Object.assign({
+      totalCreated: 0,
+      totalCompleted: 0,
+      currentStreak: 0,
+      bestStreak: 0,
+      lastCompletedDate: null,
+      earlyBird: false,
+      nightOwl: false,
+      highDone: 0,
+      pomoDone: 0,
+      catsCreated: 0,
+      unlocked: [],
+      score: 0,
+      xp: 0,
+    }, load(STATS_KEY, {})),
+    ui: Object.assign({
+      view: "all",
+      filter: "all",
+      sort: "newest",
+      search: "",
+      selected: new Set(),
+      calMonth: new Date().getMonth(),
+      calYear: new Date().getFullYear(),
+      progressPeriod: "daily",
+    }, load(STATE_KEY, {})),
+  };
+  // selected is not persisted (would be a Set); ensure it's a Set
+  state.ui.selected = new Set();
+
+  const persist = () => {
+    save(STORAGE_KEY, state.tasks);
+    save(CATS_KEY, state.categories);
+    save(SETTINGS_KEY, state.settings);
+    save(STATS_KEY, state.stats);
+    save(STATE_KEY, { view: state.ui.view, filter: state.ui.filter, sort: state.ui.sort, progressPeriod: state.ui.progressPeriod });
+  };
+
+  /* ---------- Toasts ---------- */
+  const toast = (title, msg = "", type = "info", timeout = 3200) => {
+    const el = document.createElement("div");
+    el.className = `toast ${type}`;
+    el.setAttribute("data-testid", "toast");
+    const icon = { success:"fa-check", error:"fa-xmark", info:"fa-circle-info", warn:"fa-triangle-exclamation" }[type] || "fa-circle-info";
+    el.innerHTML = `
+      <div class="toast-icon"><i class="fa-solid ${icon}"></i></div>
+      <div class="toast-body">
+        <div class="toast-title">${escapeHtml(title)}</div>
+        ${msg ? `<div class="toast-msg">${escapeHtml(msg)}</div>` : ""}
+      </div>
+      <button class="close" aria-label="Dismiss"><i class="fa-solid fa-xmark"></i></button>`;
+    $("#toast-container").appendChild(el);
+    const dismiss = () => { el.classList.add("leaving"); setTimeout(() => el.remove(), 240); };
+    el.querySelector(".close").addEventListener("click", dismiss);
+    setTimeout(dismiss, timeout);
+  };
+
+  /* ---------- Theme ---------- */
+  const applyTheme = () => {
+    const t = state.settings.theme;
+    const resolved = t === "auto"
+      ? (window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark")
+      : t;
+    document.documentElement.setAttribute("data-theme", resolved);
+    document.documentElement.setAttribute("data-accent", state.settings.accent);
+    document.documentElement.setAttribute("data-font", state.settings.fontSize);
+    document.documentElement.setAttribute("data-anim", state.settings.anim);
+    $$('[data-theme-set]').forEach(b => b.classList.toggle("active", b.dataset.themeSet === t));
+    $$('[data-font]').forEach(b => b.classList.toggle("active", b.dataset.font === state.settings.fontSize));
+    $$('[data-anim]').forEach(b => b.classList.toggle("active", b.dataset.anim === state.settings.anim));
+  };
+
+  /* ---------- Modals ---------- */
+  const openModal = (id) => {
+    const m = document.getElementById(id);
+    if (!m) return;
+    m.hidden = false;
+    m.setAttribute("aria-hidden", "false");
+    document.body.style.overflow = "hidden";
+    setTimeout(() => { const f = m.querySelector("input, textarea, button"); f && f.focus(); }, 60);
+  };
+  const closeModal = (id) => {
+    const m = document.getElementById(id);
+    if (!m) return;
+    m.hidden = true;
+    m.setAttribute("aria-hidden", "true");
+    document.body.style.overflow = "";
+  };
+  const closeAllModals = () => $$(".modal").forEach(m => { m.hidden = true; m.setAttribute("aria-hidden","true"); });
+
+  const confirm = (title, message, okText = "Confirm", danger = false) => {
+    return new Promise((resolve) => {
+      $("#confirm-title").textContent = title;
+      $("#confirm-message").textContent = message;
+      const ok = $("#confirm-ok");
+      ok.textContent = okText;
+      ok.classList.toggle("danger", !!danger);
+      openModal("confirm-modal");
+      const done = (val) => {
+        ok.removeEventListener("click", onOk);
+        $("#confirm-modal").removeEventListener("click", onBackdrop);
+        closeModal("confirm-modal");
+        resolve(val);
+      };
+      const onOk = () => done(true);
+      const onBackdrop = (e) => {
+        if (e.target.matches("[data-close]")) done(false);
+      };
+      ok.addEventListener("click", onOk);
+      $("#confirm-modal").addEventListener("click", onBackdrop);
+    });
+  };
+
+  /* ---------- Categories ---------- */
+  const catById = (id) => state.categories.find(c => c.id === id) || null;
+
+  const renderCategories = () => {
+    const list = $("#category-list");
+    list.innerHTML = state.categories.map(c => `
+      <button class="side-item" data-view="cat:${c.id}" data-testid="nav-cat-${c.id}">
+        <span class="cat-dot" style="background:${c.color}"></span>
+        <span>${escapeHtml(c.name)}</span>
+        <span class="side-count" data-count="cat:${c.id}">0</span>
+        <span class="cat-delete" data-cat-delete="${c.id}" title="Delete category"><i class="fa-solid fa-xmark"></i></span>
+      </button>
+    `).join("");
+
+    // Populate task modal category select
+    const sel = $("#task-category");
+    sel.innerHTML = `<option value="">— None —</option>` +
+      state.categories.map(c => `<option value="${c.id}">${escapeHtml(c.name)}</option>`).join("");
+
+    // Attach nav handlers
+    $$("#category-list [data-view]").forEach(btn => btn.addEventListener("click", (e) => {
+      if (e.target.closest("[data-cat-delete]")) return;
+      setView(btn.dataset.view);
+    }));
+    $$("#category-list [data-cat-delete]").forEach(btn => btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const id = btn.dataset.catDelete;
+      const c = catById(id); if (!c) return;
+      const ok = await confirm("Delete category?", `"${c.name}" will be removed. Tasks in it will keep their tag but show no category.`, "Delete", true);
+      if (!ok) return;
+      state.categories = state.categories.filter(x => x.id !== id);
+      state.tasks.forEach(t => { if (t.category === id) t.category = ""; });
+      if (state.ui.view === `cat:${id}`) setView("all");
+      persist(); renderAll();
+      toast("Category deleted", c.name, "info");
+    }));
+  };
+
+  /* ---------- Views / Nav ---------- */
+  const setView = (view) => {
+    state.ui.view = view;
+    state.ui.selected.clear();
+    persist();
+    $$(".side-item").forEach(b => b.classList.toggle("active", b.dataset.view === view));
+    // Title
+    const titles = {
+      all: ["All Tasks", "Everything on your plate, beautifully organized."],
+      pending: ["Pending Tasks", "What still needs your attention."],
+      completed: ["Completed", "Wins you've already banked."],
+      important: ["Important", "The tasks that truly matter."],
+      pinned: ["Pinned", "Kept at the top for quick access."],
+      overdue: ["Overdue", "Time-sensitive items that slipped past."],
+      archive: ["Archive", "Tasks you've set aside — but not forgotten."],
+      trash: ["Trash", "Removed tasks. Restore or empty forever."],
+    };
+    let title, sub;
+    if (view.startsWith("cat:")) {
+      const c = catById(view.slice(4));
+      title = c ? c.name : "Category"; sub = c ? "Tasks tagged in this category." : "";
+    } else {
+      [title, sub] = titles[view] || ["Tasks",""];
+    }
+    $("#view-title").textContent = title;
+    $("#view-sub").textContent = sub;
+    // Close mobile sidebar
+    $("#sidebar").classList.remove("open");
+    renderTasks();
+  };
+
+  /* ---------- Filtering / Sorting / Searching ---------- */
+  const applyFilters = (list) => {
+    const q = state.ui.search.trim().toLowerCase();
+    const f = state.ui.filter;
+    return list.filter(t => {
+      if (q) {
+        const hay = [t.title, t.description, t.notes, t.category, (t.tags || []).join(" ")].join(" ").toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      if (f === "today")    return isToday(t.dueDate);
+      if (f === "tomorrow") return isTomorrow(t.dueDate);
+      if (f === "week")     return isThisWeek(t.dueDate);
+      if (f === "overdue")  return isOverdue(t);
+      if (f === "high" || f === "medium" || f === "low") return t.priority === f;
+      return true;
+    });
+  };
+  const applySort = (list) => {
+    const s = state.ui.sort;
+    const priVal = (p) => p === "high" ? 3 : p === "medium" ? 2 : 1;
+    return [...list].sort((a, b) => {
+      // Pinned always first
+      if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1;
+      switch (s) {
+        case "oldest": return a.createdAt - b.createdAt;
+        case "priority": return priVal(b.priority) - priVal(a.priority);
+        case "due": {
+          const ad = dueTimestamp(a) || Infinity;
+          const bd = dueTimestamp(b) || Infinity;
+          return ad - bd;
+        }
+        case "alpha": return a.title.localeCompare(b.title);
+        case "completed": return (b.completed ? 1 : 0) - (a.completed ? 1 : 0);
+        case "newest":
+        default: return b.createdAt - a.createdAt;
+      }
+    });
+  };
+  const getViewTasks = () => {
+    let list = state.tasks;
+    const view = state.ui.view;
+
+    if (view === "trash") list = list.filter(t => t.trashed);
+    else if (view === "archive") list = list.filter(t => t.archived && !t.trashed);
+    else {
+      list = list.filter(t => !t.archived && !t.trashed);
+      if (view === "pending")     list = list.filter(t => !t.completed);
+      else if (view === "completed")   list = list.filter(t => t.completed);
+      else if (view === "important")   list = list.filter(t => t.favorite);
+      else if (view === "pinned")      list = list.filter(t => t.pinned);
+      else if (view === "overdue")     list = list.filter(t => isOverdue(t));
+      else if (view.startsWith("cat:")) list = list.filter(t => t.category === view.slice(4));
+    }
+    return applySort(applyFilters(list));
+  };
+
+  /* ---------- Rendering: Task card ---------- */
+  const taskCardHTML = (t) => {
+    const cat = catById(t.category);
+    const overdue = isOverdue(t);
+    const tags = (t.tags || []).slice(0, 4).map(x => `<span class="badge tag">#${escapeHtml(x)}</span>`).join("");
+    return `
+      <article class="task ${t.completed ? "completed":""} ${t.favorite ? "important":""} ${t.pinned ? "pinned":""} ${state.ui.selected.has(t.id)?"selected":""}"
+               data-id="${t.id}" draggable="true" data-testid="task-card">
+        <input type="checkbox" class="task-check" ${t.completed ? "checked" : ""} aria-label="Toggle complete" data-testid="task-toggle-${t.id}" />
+        <div class="task-body">
+          <div class="task-header-row">
+            <span class="task-title" data-testid="task-title-${t.id}">${escapeHtml(t.title)}</span>
+            <span class="badge ${t.priority}">${t.priority.charAt(0).toUpperCase() + t.priority.slice(1)}</span>
+            ${cat ? `<span class="badge cat"><span class="cat-dot" style="background:${cat.color}"></span>${escapeHtml(cat.name)}</span>` : ""}
+            ${tags}
+          </div>
+          ${t.description ? `<div class="task-desc">${escapeHtml(t.description)}</div>` : ""}
+          <div class="task-meta">
+            ${t.dueDate ? `<span class="meta-item ${overdue ? "overdue":""}"><i class="fa-regular fa-calendar"></i>${fmtDate(t.dueDate)}${t.dueTime ? ` · ${t.dueTime}`:""}</span>` : ""}
+            ${t.estimate ? `<span class="meta-item"><i class="fa-regular fa-clock"></i>${t.estimate}m</span>` : ""}
+            <span class="meta-item"><i class="fa-regular fa-calendar-plus"></i>Created ${fmtDateTime(new Date(t.createdAt).toISOString())}</span>
+            ${t.completed && t.completedAt ? `<span class="meta-item"><i class="fa-solid fa-check"></i>Done ${fmtDateTime(new Date(t.completedAt).toISOString())}</span>` : ""}
+            ${t.notes ? `<span class="meta-item"><i class="fa-regular fa-note-sticky"></i>Notes</span>` : ""}
+          </div>
+        </div>
+        <div class="task-actions" role="group" aria-label="Task actions">
+          <button class="icon-btn ${t.favorite?"starred":""}" data-act="fav" title="Important" data-testid="task-fav-${t.id}"><i class="fa-${t.favorite?"solid":"regular"} fa-star"></i></button>
+          <button class="icon-btn ${t.pinned?"pinned":""}" data-act="pin" title="Pin" data-testid="task-pin-${t.id}"><i class="fa-solid fa-thumbtack"></i></button>
+          <button class="icon-btn" data-act="edit" title="Edit" data-testid="task-edit-${t.id}"><i class="fa-solid fa-pen"></i></button>
+          <button class="icon-btn" data-act="dupe" title="Duplicate" data-testid="task-dupe-${t.id}"><i class="fa-solid fa-copy"></i></button>
+          ${state.ui.view === "trash"
+            ? `<button class="icon-btn" data-act="restore" title="Restore" data-testid="task-restore-${t.id}"><i class="fa-solid fa-rotate-left"></i></button>
+               <button class="icon-btn" data-act="purge" title="Delete forever" data-testid="task-purge-${t.id}"><i class="fa-solid fa-trash"></i></button>`
+            : state.ui.view === "archive"
+              ? `<button class="icon-btn" data-act="unarchive" title="Restore" data-testid="task-unarchive-${t.id}"><i class="fa-solid fa-rotate-left"></i></button>
+                 <button class="icon-btn" data-act="delete" title="Move to trash" data-testid="task-delete-${t.id}"><i class="fa-solid fa-trash"></i></button>`
+              : `<button class="icon-btn" data-act="archive" title="Archive" data-testid="task-archive-${t.id}"><i class="fa-solid fa-box-archive"></i></button>
+                 <button class="icon-btn" data-act="delete" title="Move to trash" data-testid="task-delete-${t.id}"><i class="fa-solid fa-trash"></i></button>`
+          }
+        </div>
+      </article>
+    `;
+  };
+
+  const renderTasks = () => {
+    const list = getViewTasks();
+    const container = $("#task-list");
+    if (list.length === 0) {
+      container.innerHTML = "";
+      $("#empty-state").hidden = false;
+    } else {
+      $("#empty-state").hidden = true;
+      container.innerHTML = list.map(taskCardHTML).join("");
+      wireTaskEvents();
+    }
+    renderBulkBar();
+    renderStats();
+    renderCounts();
+  };
+
+  const renderCounts = () => {
+    const active = state.tasks.filter(t => !t.archived && !t.trashed);
+    const counts = {
+      all: active.length,
+      pending: active.filter(t => !t.completed).length,
+      completed: active.filter(t => t.completed).length,
+      important: active.filter(t => t.favorite).length,
+      pinned: active.filter(t => t.pinned).length,
+      overdue: active.filter(t => isOverdue(t)).length,
+      archive: state.tasks.filter(t => t.archived && !t.trashed).length,
+      trash: state.tasks.filter(t => t.trashed).length,
+    };
+    Object.entries(counts).forEach(([k,v]) => {
+      const el = document.querySelector(`[data-count="${k}"]`);
+      if (el) el.textContent = v;
+    });
+    state.categories.forEach(c => {
+      const el = document.querySelector(`[data-count="cat:${c.id}"]`);
+      if (el) el.textContent = active.filter(t => t.category === c.id).length;
+    });
+  };
+
+  const renderStats = () => {
+    const active = state.tasks.filter(t => !t.archived && !t.trashed);
+    const total = active.length;
+    const completed = active.filter(t => t.completed).length;
+    const pending = total - completed;
+    const overdue = active.filter(t => isOverdue(t)).length;
+    const important = active.filter(t => t.favorite).length;
+    const archived = state.tasks.filter(t => t.archived && !t.trashed).length;
+    document.querySelector('[data-stat="total"]').textContent = total;
+    document.querySelector('[data-stat="completed"]').textContent = completed;
+    document.querySelector('[data-stat="pending"]').textContent = pending;
+    document.querySelector('[data-stat="overdue"]').textContent = overdue;
+    document.querySelector('[data-stat="important"]').textContent = important;
+    document.querySelector('[data-stat="archived"]').textContent = archived;
+
+    // Progress ring
+    updateProgressRing();
+
+    // Streak & level
+    $("#streak-value").textContent = state.stats.currentStreak;
+    updateLevel();
+  };
+
+  const updateProgressRing = () => {
+    const period = state.ui.progressPeriod;
+    const active = state.tasks.filter(t => !t.archived && !t.trashed);
+    let pct = 0, label = "of goal", value = "0%";
+
+    if (period === "daily") {
+      const goal = state.settings.dailyGoal || 5;
+      const doneToday = active.filter(t => t.completed && t.completedAt && new Date(t.completedAt).toDateString() === new Date().toDateString()).length;
+      pct = Math.min(100, Math.round((doneToday / goal) * 100));
+      value = `${doneToday}/${goal}`;
+      label = "today";
+    } else if (period === "weekly") {
+      const now = new Date();
+      const start = new Date(now); start.setDate(now.getDate() - now.getDay()); start.setHours(0,0,0,0);
+      const goal = (state.settings.dailyGoal || 5) * 7;
+      const doneWeek = active.filter(t => t.completed && t.completedAt && new Date(t.completedAt) >= start).length;
+      pct = Math.min(100, Math.round((doneWeek / goal) * 100));
+      value = `${doneWeek}/${goal}`; label = "this week";
+    } else {
+      const now = new Date();
+      const start = new Date(now.getFullYear(), now.getMonth(), 1);
+      const daysInMonth = new Date(now.getFullYear(), now.getMonth()+1, 0).getDate();
+      const goal = (state.settings.dailyGoal || 5) * daysInMonth;
+      const doneMonth = active.filter(t => t.completed && t.completedAt && new Date(t.completedAt) >= start).length;
+      pct = Math.min(100, Math.round((doneMonth / goal) * 100));
+      value = `${doneMonth}/${goal}`; label = "this month";
+    }
+    const CIRC = 2 * Math.PI * 52;
+    const ring = $("#ring-fill");
+    if (ring) {
+      ring.style.strokeDasharray = CIRC;
+      ring.style.strokeDashoffset = CIRC * (1 - pct/100);
+    }
+    $("#ring-value").textContent = value;
+    $("#ring-label").textContent = label;
+
+    // Productivity score = weighted completions
+    const total = state.tasks.filter(t=>!t.trashed).length || 1;
+    const doneAll = state.tasks.filter(t => t.completed).length;
+    const score = Math.min(100, Math.round((doneAll / total) * 100 + Math.min(20, state.stats.currentStreak * 2)));
+    state.stats.score = score;
+    $("#productivity-score").textContent = score;
+  };
+
+  const updateLevel = () => {
+    const xp = state.stats.xp;
+    let lvl = 1, name = "Newbie", nextMin = 100, prevMin = 0;
+    for (let i = 0; i < LEVELS.length; i++) {
+      if (xp >= LEVELS[i].min) { lvl = i+1; name = LEVELS[i].name; prevMin = LEVELS[i].min; }
+    }
+    const nextIdx = Math.min(lvl, LEVELS.length - 1);
+    nextMin = LEVELS[nextIdx] ? LEVELS[nextIdx].min : prevMin;
+    const range = Math.max(1, nextMin - prevMin);
+    const pct = lvl >= LEVELS.length ? 100 : Math.min(100, Math.round(((xp - prevMin) / range) * 100));
+    $("#user-level").textContent = `${lvl} · ${name}`;
+    $("#level-bar-fill").style.width = `${pct}%`;
+    $("#level-xp-text").textContent = `${xp} XP`;
+    $("#next-level-hint").textContent = lvl >= LEVELS.length ? "Max level" : `Next: ${LEVELS[nextIdx].name} (${nextMin} XP)`;
+  };
+
+  /* ---------- Bulk bar ---------- */
+  const renderBulkBar = () => {
+    const bar = $("#bulk-bar");
+    const n = state.ui.selected.size;
+    if (n === 0) { bar.hidden = true; return; }
+    bar.hidden = false;
+    $("#bulk-count").textContent = n;
+  };
+
+  /* ---------- Task events ---------- */
+  const wireTaskEvents = () => {
+    $$(".task").forEach(card => {
+      const id = card.dataset.id;
+
+      // Checkbox toggle
+      card.querySelector(".task-check").addEventListener("change", (e) => {
+        e.stopPropagation();
+        toggleComplete(id);
+      });
+
+      // Card click for multi-select (with ctrl/meta) or edit
+      card.addEventListener("click", (e) => {
+        if (e.target.closest(".task-actions") || e.target.closest(".task-check")) return;
+        if (e.metaKey || e.ctrlKey || e.shiftKey || state.ui.selected.size > 0) {
+          toggleSelect(id);
+        } else if (state.ui.view !== "trash") {
+          openEditTask(id);
+        }
+      });
+
+      // Action buttons
+      card.querySelectorAll("[data-act]").forEach(btn => {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const act = btn.dataset.act;
+          if (act === "fav") toggleFavorite(id);
+          else if (act === "pin") togglePin(id);
+          else if (act === "edit") openEditTask(id);
+          else if (act === "dupe") duplicateTask(id);
+          else if (act === "archive") archiveTask(id);
+          else if (act === "unarchive") unarchiveTask(id);
+          else if (act === "restore") restoreTask(id);
+          else if (act === "purge") purgeTask(id);
+          else if (act === "delete") deleteTask(id);
+        });
+      });
+
+      // Drag & drop
+      card.addEventListener("dragstart", (e) => {
+        card.classList.add("dragging");
+        e.dataTransfer.setData("text/plain", id);
+        e.dataTransfer.effectAllowed = "move";
+      });
+      card.addEventListener("dragend", () => {
+        card.classList.remove("dragging");
+        $$(".task").forEach(c => c.classList.remove("drop-target"));
+      });
+      card.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "move";
+        $$(".task").forEach(c => c.classList.remove("drop-target"));
+        card.classList.add("drop-target");
+      });
+      card.addEventListener("drop", (e) => {
+        e.preventDefault();
+        card.classList.remove("drop-target");
+        const fromId = e.dataTransfer.getData("text/plain");
+        const toId = id;
+        if (fromId && fromId !== toId) reorderTasks(fromId, toId);
+      });
+    });
+  };
+
+  const toggleSelect = (id) => {
+    if (state.ui.selected.has(id)) state.ui.selected.delete(id);
+    else state.ui.selected.add(id);
+    renderTasks();
+  };
+
+  /* ---------- Task CRUD ---------- */
+  const findTask = (id) => state.tasks.find(t => t.id === id);
+
+  const toggleComplete = (id) => {
+    const t = findTask(id); if (!t) return;
+    t.completed = !t.completed;
+    t.completedAt = t.completed ? Date.now() : null;
+    if (t.completed) {
+      // Stats
+      state.stats.totalCompleted += 1;
+      state.stats.xp += t.priority === "high" ? 20 : t.priority === "medium" ? 12 : 8;
+      if (t.priority === "high") state.stats.highDone += 1;
+      const h = new Date().getHours();
+      if (h < 8) state.stats.earlyBird = true;
+      if (h >= 22) state.stats.nightOwl = true;
+      updateStreak();
+      celebrate();
+      if (state.settings.confetti) confetti();
+      if (state.settings.sounds) beep(880, 60);
+      checkAchievements();
+    }
+    persist(); renderTasks();
+  };
+
+  const toggleFavorite = (id) => { const t=findTask(id); if(!t) return; t.favorite=!t.favorite; persist(); renderTasks(); };
+  const togglePin      = (id) => { const t=findTask(id); if(!t) return; t.pinned  =!t.pinned;   persist(); renderTasks(); };
+
+  const duplicateTask = (id) => {
+    const t = findTask(id); if (!t) return;
+    const copy = { ...t, id: uid(), title: t.title + " (copy)", completed: false, completedAt: null, createdAt: Date.now(), archived: false, trashed: false };
+    state.tasks.unshift(copy);
+    state.stats.totalCreated += 1;
+    persist(); renderTasks();
+    toast("Duplicated", copy.title, "success");
+  };
+
+  const archiveTask   = (id) => { const t=findTask(id); if(!t) return; t.archived=true; persist(); renderTasks(); toast("Archived", t.title, "info"); };
+  const unarchiveTask = (id) => { const t=findTask(id); if(!t) return; t.archived=false; persist(); renderTasks(); toast("Restored", t.title, "success"); };
+  const restoreTask   = (id) => { const t=findTask(id); if(!t) return; t.trashed=false; persist(); renderTasks(); toast("Restored from trash", t.title, "success"); };
+
+  const deleteTask = (id) => {
+    const t = findTask(id); if (!t) return;
+    t.trashed = true; t.trashedAt = Date.now();
+    const card = document.querySelector(`.task[data-id="${id}"]`);
+    if (card) { card.classList.add("leaving"); setTimeout(() => { persist(); renderTasks(); }, 200); }
+    else { persist(); renderTasks(); }
+    toast("Moved to trash", t.title, "info");
+  };
+  const purgeTask = async (id) => {
+    const t = findTask(id); if (!t) return;
+    const ok = await confirm("Delete forever?", `"${t.title}" will be permanently removed. This cannot be undone.`, "Delete", true);
+    if (!ok) return;
+    state.tasks = state.tasks.filter(x => x.id !== id);
+    persist(); renderTasks();
+    toast("Deleted forever", t.title, "warn");
+  };
+
+  const reorderTasks = (fromId, toId) => {
+    const fromIdx = state.tasks.findIndex(t => t.id === fromId);
+    const toIdx = state.tasks.findIndex(t => t.id === toId);
+    if (fromIdx < 0 || toIdx < 0) return;
+    const [moved] = state.tasks.splice(fromIdx, 1);
+    state.tasks.splice(toIdx, 0, moved);
+    persist(); renderTasks();
+  };
+
+  /* ---------- Streak ---------- */
+  const updateStreak = () => {
+    const today = todayISO();
+    const yesterday = (() => { const d = new Date(); d.setDate(d.getDate()-1); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`; })();
+    if (state.stats.lastCompletedDate === today) return;
+    if (state.stats.lastCompletedDate === yesterday) state.stats.currentStreak += 1;
+    else state.stats.currentStreak = 1;
+    state.stats.lastCompletedDate = today;
+    if (state.stats.currentStreak > state.stats.bestStreak) state.stats.bestStreak = state.stats.currentStreak;
+  };
+
+  /* ---------- Task Modal ---------- */
+  const clearTaskForm = () => {
+    $("#task-id").value = "";
+    $("#task-title").value = "";
+    $("#task-description").value = "";
+    $("#task-due-date").value = "";
+    $("#task-due-time").value = "";
+    $$('input[name="priority"]').forEach(r => r.checked = r.value === "medium");
+    $("#task-category").value = "";
+    $("#task-tags").value = "";
+    $("#task-estimate").value = "";
+    $("#task-notes").value = "";
+    $("#task-favorite").checked = false;
+    $("#task-pinned").checked = false;
+    $("#task-title-error").textContent = "";
+  };
+  const openCreateTask = () => {
+    clearTaskForm();
+    $("#task-modal-title").textContent = "New Task";
+    // Preselect category if inside a category view
+    if (state.ui.view.startsWith("cat:")) $("#task-category").value = state.ui.view.slice(4);
+    openModal("task-modal");
+  };
+  const openEditTask = (id) => {
+    const t = findTask(id); if (!t) return;
+    clearTaskForm();
+    $("#task-modal-title").textContent = "Edit Task";
+    $("#task-id").value = t.id;
+    $("#task-title").value = t.title;
+    $("#task-description").value = t.description || "";
+    $("#task-due-date").value = t.dueDate || "";
+    $("#task-due-time").value = t.dueTime || "";
+    $$('input[name="priority"]').forEach(r => r.checked = r.value === t.priority);
+    $("#task-category").value = t.category || "";
+    $("#task-tags").value = (t.tags || []).join(", ");
+    $("#task-estimate").value = t.estimate || "";
+    $("#task-notes").value = t.notes || "";
+    $("#task-favorite").checked = !!t.favorite;
+    $("#task-pinned").checked = !!t.pinned;
+    openModal("task-modal");
+  };
+
+  const submitTask = (e) => {
+    e.preventDefault();
+    const title = $("#task-title").value.trim();
+    if (!title) {
+      $("#task-title-error").textContent = "Please enter a task title.";
+      $("#task-title").focus();
+      return;
+    }
+    const id = $("#task-id").value;
+    const dueDate = $("#task-due-date").value;
+    if (dueDate && isNaN(new Date(dueDate).getTime())) {
+      $("#task-title-error").textContent = "Invalid due date.";
+      return;
+    }
+    const data = {
+      title,
+      description: $("#task-description").value.trim(),
+      dueDate,
+      dueTime: $("#task-due-time").value,
+      priority: ($$('input[name="priority"]').find(r => r.checked) || {}).value || "medium",
+      category: $("#task-category").value,
+      tags: $("#task-tags").value.split(",").map(x => x.trim()).filter(Boolean).slice(0, 8),
+      estimate: parseInt($("#task-estimate").value) || 0,
+      notes: $("#task-notes").value.trim(),
+      favorite: $("#task-favorite").checked,
+      pinned: $("#task-pinned").checked,
+    };
+    if (id) {
+      const t = findTask(id); if (!t) return;
+      Object.assign(t, data);
+      toast("Task updated", data.title, "success");
+    } else {
+      // Duplicate detection (same title exists non-trashed)
+      const dup = state.tasks.find(t => !t.trashed && t.title.toLowerCase() === title.toLowerCase());
+      const newTask = {
+        id: uid(), ...data,
+        completed: false, completedAt: null,
+        archived: false, trashed: false,
+        createdAt: Date.now(),
+        notified: false,
+      };
+      state.tasks.unshift(newTask);
+      state.stats.totalCreated += 1;
+      toast(dup ? "Added (similar exists)" : "Task added", data.title, dup ? "warn" : "success");
+    }
+    checkAchievements();
+    persist();
+    closeModal("task-modal");
+    renderAll();
+  };
+
+  /* ---------- Category modal ---------- */
+  let pickedCatColor = SWATCH_COLORS[0];
+  const openCategoryModal = () => {
+    $("#cat-name").value = "";
+    pickedCatColor = SWATCH_COLORS[Math.floor(Math.random()*SWATCH_COLORS.length)];
+    renderCatColorSwatches();
+    openModal("category-modal");
+  };
+  const renderCatColorSwatches = () => {
+    const el = $("#cat-colors");
+    el.innerHTML = SWATCH_COLORS.map(c => `
+      <button type="button" class="swatch ${c===pickedCatColor?"active":""}" data-color="${c}" style="background:${c}" aria-label="Color ${c}"></button>
+    `).join("");
+    el.querySelectorAll("[data-color]").forEach(b => b.addEventListener("click", () => {
+      pickedCatColor = b.dataset.color;
+      renderCatColorSwatches();
+    }));
+  };
+  const submitCategory = (e) => {
+    e.preventDefault();
+    const name = $("#cat-name").value.trim();
+    if (!name) return;
+    if (state.categories.find(c => c.name.toLowerCase() === name.toLowerCase())) {
+      toast("Category exists", `"${name}" is already a category`, "warn");
+      return;
+    }
+    const cat = { id: uid(), name, color: pickedCatColor };
+    state.categories.push(cat);
+    state.stats.catsCreated += 1;
+    persist();
+    renderCategories();
+    renderCounts();
+    checkAchievements();
+    closeModal("category-modal");
+    toast("Category added", name, "success");
+  };
+
+  /* ---------- Search / Sort / Filter ---------- */
+  const wireToolbar = () => {
+    $("#search-input").addEventListener("input", (e) => { state.ui.search = e.target.value; renderTasks(); });
+    $("#sort-select").addEventListener("change", (e) => { state.ui.sort = e.target.value; persist(); renderTasks(); });
+    $$("#filter-chips .chip").forEach(chip => chip.addEventListener("click", () => {
+      $$("#filter-chips .chip").forEach(c => c.classList.remove("active"));
+      chip.classList.add("active");
+      state.ui.filter = chip.dataset.filter;
+      persist(); renderTasks();
+    }));
+
+    $("#export-btn").addEventListener("click", exportJSON);
+    $("#import-btn").addEventListener("click", () => $("#import-file").click());
+    $("#import-file").addEventListener("change", importJSON);
+  };
+
+  const wireBulk = () => {
+    $("#bulk-cancel").addEventListener("click", () => { state.ui.selected.clear(); renderTasks(); });
+    $("#bulk-complete").addEventListener("click", () => {
+      state.ui.selected.forEach(id => { const t = findTask(id); if (t && !t.completed) toggleComplete(id); });
+      state.ui.selected.clear(); renderTasks();
+    });
+    $("#bulk-archive").addEventListener("click", () => {
+      state.ui.selected.forEach(id => { const t = findTask(id); if (t) t.archived = true; });
+      state.ui.selected.clear(); persist(); renderTasks();
+      toast("Archived", "Selected tasks archived", "info");
+    });
+    $("#bulk-delete").addEventListener("click", async () => {
+      const n = state.ui.selected.size;
+      const ok = await confirm("Move to trash?", `${n} task(s) will be moved to trash.`, "Move", true);
+      if (!ok) return;
+      state.ui.selected.forEach(id => { const t = findTask(id); if (t) { t.trashed = true; t.trashedAt = Date.now(); } });
+      state.ui.selected.clear(); persist(); renderTasks();
+      toast("Moved to trash", `${n} task(s)`, "info");
+    });
+  };
+
+  /* ---------- Export/Import ---------- */
+  const exportJSON = () => {
+    const payload = { version: 1, exportedAt: new Date().toISOString(), tasks: state.tasks, categories: state.categories };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = `taskflow-export-${new Date().toISOString().slice(0,10)}.json`;
+    a.click(); URL.revokeObjectURL(url);
+    toast("Exported", "Tasks downloaded as JSON", "success");
+  };
+  const importJSON = (e) => {
+    const file = e.target.files[0]; if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      try {
+        const data = JSON.parse(ev.target.result);
+        if (!data.tasks || !Array.isArray(data.tasks)) throw new Error("Invalid file");
+        const existing = new Set(state.tasks.map(t => t.id));
+        data.tasks.forEach(t => { if (!existing.has(t.id)) state.tasks.push(t); });
+        if (Array.isArray(data.categories)) {
+          const catIds = new Set(state.categories.map(c => c.id));
+          data.categories.forEach(c => { if (!catIds.has(c.id)) state.categories.push(c); });
+        }
+        persist(); renderAll();
+        toast("Import complete", `${data.tasks.length} tasks loaded`, "success");
+      } catch (err) {
+        toast("Import failed", err.message || "Invalid JSON", "error");
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = "";
+  };
+
+  /* ---------- Calendar ---------- */
+  const renderCalendar = () => {
+    const { calMonth, calYear } = state.ui;
+    const first = new Date(calYear, calMonth, 1);
+    const startDay = first.getDay();
+    const daysInMonth = new Date(calYear, calMonth+1, 0).getDate();
+    const prevDays = new Date(calYear, calMonth, 0).getDate();
+    const el = $("#calendar");
+    const monthName = first.toLocaleDateString(undefined, { month: "long", year: "numeric" });
+    $("#cal-month-label").textContent = monthName;
+
+    const heads = ["S","M","T","W","T","F","S"].map(x => `<div class="cal-head">${x}</div>`).join("");
+    const cells = [];
+    // Leading dim days
+    for (let i = startDay - 1; i >= 0; i--) cells.push({ day: prevDays - i, dim: true, iso: null });
+    for (let d = 1; d <= daysInMonth; d++) {
+      const iso = `${calYear}-${String(calMonth+1).padStart(2,"0")}-${String(d).padStart(2,"0")}`;
+      cells.push({ day: d, dim: false, iso });
+    }
+    while (cells.length % 7 !== 0) cells.push({ day: cells.length, dim: true, iso: null });
+
+    const active = state.tasks.filter(t => !t.archived && !t.trashed);
+    const cellsHTML = cells.map(c => {
+      let classes = "cal-day";
+      const strip = [];
+      if (c.dim) classes += " dim";
+      if (c.iso === todayISO()) classes += " today";
+      if (c.iso) {
+        const due = active.filter(t => t.dueDate === c.iso);
+        const anyOverdue = due.some(t => isOverdue(t));
+        if (due.length) strip.push(`<span class="d ${anyOverdue ? "overdue":""}"></span>`);
+      }
+      return `<div class="${classes}" ${c.iso ? `data-iso="${c.iso}"`:""}>${c.day}${strip.length ? `<span class="dot-strip">${strip.join("")}</span>`:""}</div>`;
+    }).join("");
+
+    el.innerHTML = heads + cellsHTML;
+    el.querySelectorAll("[data-iso]").forEach(cell => cell.addEventListener("click", () => {
+      const iso = cell.dataset.iso;
+      // Filter by that date via search? Simpler: set filter to today/tomorrow if match, else jump into view
+      state.ui.search = ""; $("#search-input").value = "";
+      // Switch to all + custom filter by matching date via search on ISO won't work — instead:
+      // Show tasks due that specific day by filtering in memory (temporary)
+      state.ui.view = "all";
+      setView("all");
+      // Highlight matching tasks by filtering
+      const matches = state.tasks.filter(t => t.dueDate === iso && !t.trashed && !t.archived);
+      if (matches.length === 0) toast("No tasks", `Nothing due on ${fmtDate(iso)}`, "info");
+      else toast(`${matches.length} task${matches.length>1?"s":""}`, `Due on ${fmtDate(iso)}`, "info");
+    }));
+  };
+
+  /* ---------- Confetti ---------- */
+  const confetti = () => {
+    const c = $("#confetti-canvas");
+    const ctx = c.getContext("2d");
+    c.width = window.innerWidth; c.height = window.innerHeight;
+    const colors = ["#FF6B4A","#F5A524","#4ADE9F","#5B8DFF","#F0506E","#FCD34D"];
+    const pieces = Array.from({ length: 100 }, () => ({
+      x: Math.random() * c.width,
+      y: -20 - Math.random() * 100,
+      w: 6 + Math.random() * 6,
+      h: 10 + Math.random() * 10,
+      color: colors[Math.floor(Math.random()*colors.length)],
+      vx: -2 + Math.random() * 4,
+      vy: 2 + Math.random() * 4,
+      rot: Math.random() * Math.PI,
+      vr: -0.2 + Math.random() * 0.4,
+    }));
+    let frames = 0;
+    const draw = () => {
+      ctx.clearRect(0,0,c.width,c.height);
+      pieces.forEach(p => {
+        p.x += p.vx; p.y += p.vy; p.rot += p.vr;
+        p.vy += 0.05;
+        ctx.save();
+        ctx.translate(p.x, p.y); ctx.rotate(p.rot);
+        ctx.fillStyle = p.color;
+        ctx.fillRect(-p.w/2, -p.h/2, p.w, p.h);
+        ctx.restore();
+      });
+      frames++;
+      if (frames < 130) requestAnimationFrame(draw);
+      else ctx.clearRect(0,0,c.width,c.height);
+    };
+    requestAnimationFrame(draw);
+  };
+
+  const beep = (freq = 660, duration = 80) => {
+    try {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const o = ctx.createOscillator(); const g = ctx.createGain();
+      o.frequency.value = freq; o.type = "sine";
+      o.connect(g); g.connect(ctx.destination);
+      g.gain.setValueAtTime(0.1, ctx.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + duration/1000);
+      o.start(); o.stop(ctx.currentTime + duration/1000);
+    } catch {}
+  };
+
+  const celebrate = () => {
+    const messages = ["Nice work!", "Boom! Done.", "One more win.", "Progress unlocked.", "Crushed it."];
+    toast(messages[Math.floor(Math.random()*messages.length)], "", "success", 2000);
+  };
+
+  /* ---------- Achievements ---------- */
+  const checkAchievements = () => {
+    const s = state.stats;
+    ACHIEVEMENTS.forEach(a => {
+      if (!s.unlocked.includes(a.id) && a.check(s)) {
+        s.unlocked.push(a.id);
+        s.xp += 25;
+        toast("Achievement unlocked!", a.name, "success", 4000);
+      }
+    });
+    persist();
+  };
+
+  const renderAchievements = () => {
+    const s = state.stats;
+    $("#ach-completed-total").textContent = s.totalCompleted;
+    $("#ach-streak-total").textContent = s.bestStreak;
+    $("#ach-score").textContent = s.score;
+    let lvl = 1, name = "Newbie";
+    for (let i = 0; i < LEVELS.length; i++) {
+      if (s.xp >= LEVELS[i].min) { lvl = i+1; name = LEVELS[i].name; }
+    }
+    $("#ach-level-num").textContent = lvl;
+    $("#ach-level-name").textContent = name;
+    $("#ach-level-xp").textContent = `${s.xp} XP`;
+    $("#achievements-grid").innerHTML = ACHIEVEMENTS.map(a => {
+      const unlocked = s.unlocked.includes(a.id);
+      return `<div class="ach-card ${unlocked?"unlocked":"locked"}" data-testid="ach-${a.id}">
+        <div class="ach-emoji"><i class="fa-solid ${a.icon}"></i></div>
+        <h4>${a.name}</h4>
+        <p>${a.desc}</p>
+      </div>`;
+    }).join("");
+  };
+
+  /* ---------- Settings ---------- */
+  const renderAccentSwatches = () => {
+    const el = $("#accent-swatches");
+    el.innerHTML = ACCENT_OPTIONS.map(a => `
+      <button class="swatch ${a.key===state.settings.accent?"active":""}" data-accent="${a.key}" style="background:${a.color}" aria-label="Accent ${a.key}"></button>
+    `).join("");
+    el.querySelectorAll("[data-accent]").forEach(b => b.addEventListener("click", () => {
+      state.settings.accent = b.dataset.accent; persist(); applyTheme(); renderAccentSwatches();
+    }));
+  };
+
+  const wireSettings = () => {
+    $$('[data-theme-set]').forEach(b => b.addEventListener("click", () => {
+      state.settings.theme = b.dataset.themeSet; persist(); applyTheme();
+    }));
+    $$('[data-font]').forEach(b => b.addEventListener("click", () => {
+      state.settings.fontSize = b.dataset.font; persist(); applyTheme();
+    }));
+    $$('[data-anim]').forEach(b => b.addEventListener("click", () => {
+      state.settings.anim = b.dataset.anim; persist(); applyTheme();
+    }));
+    const notif = $("#setting-notifications");
+    notif.checked = !!state.settings.notifications;
+    notif.addEventListener("change", async (e) => {
+      if (e.target.checked && "Notification" in window) {
+        const perm = await Notification.requestPermission();
+        state.settings.notifications = perm === "granted";
+        notif.checked = state.settings.notifications;
+        if (!state.settings.notifications) toast("Notifications blocked", "Please allow notifications in your browser", "warn");
+      } else {
+        state.settings.notifications = false;
+      }
+      persist();
+    });
+    const conf = $("#setting-confetti"); conf.checked = state.settings.confetti;
+    conf.addEventListener("change", (e) => { state.settings.confetti = e.target.checked; persist(); });
+    const snd = $("#setting-sounds"); snd.checked = state.settings.sounds;
+    snd.addEventListener("change", (e) => { state.settings.sounds = e.target.checked; persist(); });
+    const goal = $("#setting-daily-goal"); goal.value = state.settings.dailyGoal;
+    goal.addEventListener("change", (e) => { state.settings.dailyGoal = Math.max(1, parseInt(e.target.value)||5); persist(); renderStats(); });
+    $("#clear-all-data").addEventListener("click", async () => {
+      const ok = await confirm("Reset all data?", "This clears all tasks, categories, settings and achievements. This cannot be undone.", "Reset", true);
+      if (!ok) return;
+      localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem(CATS_KEY);
+      localStorage.removeItem(SETTINGS_KEY);
+      localStorage.removeItem(STATS_KEY);
+      localStorage.removeItem(STATE_KEY);
+      location.reload();
+    });
+  };
+
+  /* ---------- Timers ---------- */
+  const timers = {
+    pomodoro: { remaining: 25*60, phase: "focus", running: false, tick: null, focusMin: 25, breakMin: 5 },
+    stopwatch: { elapsed: 0, running: false, tick: null, last: 0 },
+    countdown: { remaining: 10*60, running: false, tick: null },
+  };
+  const fmtClock = (secs) => {
+    secs = Math.max(0, Math.floor(secs));
+    const m = Math.floor(secs / 60); const s = secs % 60;
+    return `${String(m).padStart(2,"0")}:${String(s).padStart(2,"0")}`;
+  };
+  const fmtStopwatch = (ms) => {
+    const totalSec = Math.floor(ms/1000);
+    const m = Math.floor(totalSec/60);
+    const s = totalSec % 60;
+    const cs = Math.floor((ms % 1000) / 10);
+    return `${String(m).padStart(2,"0")}:${String(s).padStart(2,"0")}.${String(cs).padStart(2,"0")}`;
+  };
+  const updatePomodoroUI = () => { $("#pomodoro-display").textContent = fmtClock(timers.pomodoro.remaining); $("#pomodoro-phase").textContent = timers.pomodoro.phase === "focus" ? "Focus session" : "Break time"; };
+  const updateStopwatchUI = () => { $("#stopwatch-display").textContent = fmtStopwatch(timers.stopwatch.elapsed); };
+  const updateCountdownUI = () => { $("#countdown-display").textContent = fmtClock(timers.countdown.remaining); };
+
+  const wireTimers = () => {
+    $$(".timers-tabs .tab").forEach(t => t.addEventListener("click", () => {
+      $$(".timers-tabs .tab").forEach(x => x.classList.remove("active"));
+      $$(".tab-panel").forEach(x => x.classList.remove("active"));
+      t.classList.add("active");
+      $(`.tab-panel[data-panel="${t.dataset.tab}"]`).classList.add("active");
+    }));
+
+    $("#pomodoro-start").addEventListener("click", () => {
+      const p = timers.pomodoro;
+      p.focusMin = Math.max(1, parseInt($("#pomo-focus").value)||25);
+      p.breakMin = Math.max(1, parseInt($("#pomo-break").value)||5);
+      if (p.running) return;
+      if (p.remaining === 0) p.remaining = p.focusMin * 60;
+      p.running = true;
+      p.tick = setInterval(() => {
+        p.remaining -= 1;
+        updatePomodoroUI();
+        if (p.remaining <= 0) {
+          clearInterval(p.tick); p.tick = null; p.running = false;
+          if (p.phase === "focus") {
+            state.stats.pomoDone += 1; state.stats.xp += 15; checkAchievements(); persist();
+            toast("Focus complete", "Time for a break.", "success", 4000);
+            notify("Pomodoro complete", "Take a short break.");
+            p.phase = "break"; p.remaining = p.breakMin * 60;
+          } else {
+            toast("Break over", "Ready for another round?", "info", 4000);
+            notify("Break over", "Ready for another focus round?");
+            p.phase = "focus"; p.remaining = p.focusMin * 60;
+          }
+          updatePomodoroUI();
+        }
+      }, 1000);
+    });
+    $("#pomodoro-pause").addEventListener("click", () => { const p=timers.pomodoro; if(p.tick){clearInterval(p.tick);p.tick=null;p.running=false;} });
+    $("#pomodoro-reset").addEventListener("click", () => { const p=timers.pomodoro; if(p.tick)clearInterval(p.tick); p.tick=null; p.running=false; p.phase="focus"; p.remaining=(parseInt($("#pomo-focus").value)||25)*60; updatePomodoroUI(); });
+
+    $("#sw-start").addEventListener("click", () => { const s=timers.stopwatch; if(s.running) return; s.running=true; s.last=performance.now(); s.tick=setInterval(()=>{const now=performance.now(); s.elapsed+=now-s.last; s.last=now; updateStopwatchUI();},33);});
+    $("#sw-pause").addEventListener("click", () => { const s=timers.stopwatch; if(s.tick){clearInterval(s.tick);s.tick=null;s.running=false;} });
+    $("#sw-reset").addEventListener("click", () => { const s=timers.stopwatch; if(s.tick)clearInterval(s.tick); s.tick=null; s.running=false; s.elapsed=0; updateStopwatchUI(); });
+
+    $("#cd-start").addEventListener("click", () => {
+      const c = timers.countdown;
+      if (c.running) return;
+      if (c.remaining <= 0) c.remaining = (parseInt($("#cd-input").value)||10)*60;
+      c.running = true;
+      c.tick = setInterval(() => {
+        c.remaining -= 1; updateCountdownUI();
+        if (c.remaining <= 0) {
+          clearInterval(c.tick); c.tick=null; c.running=false;
+          toast("Time's up!", "Countdown complete", "success", 4000);
+          notify("Countdown finished", "Time's up!");
+          beep(880, 200);
+        }
+      }, 1000);
+    });
+    $("#cd-pause").addEventListener("click", () => { const c=timers.countdown; if(c.tick){clearInterval(c.tick);c.tick=null;c.running=false;} });
+    $("#cd-reset").addEventListener("click", () => { const c=timers.countdown; if(c.tick)clearInterval(c.tick); c.tick=null; c.running=false; c.remaining=(parseInt($("#cd-input").value)||10)*60; updateCountdownUI(); });
+
+    $("#cd-input").addEventListener("change", (e) => { if (!timers.countdown.running) { timers.countdown.remaining = (parseInt(e.target.value)||10)*60; updateCountdownUI(); } });
+    $("#pomo-focus").addEventListener("change", () => { if(!timers.pomodoro.running && timers.pomodoro.phase === "focus"){ timers.pomodoro.remaining = (parseInt($("#pomo-focus").value)||25)*60; updatePomodoroUI(); }});
+
+    updatePomodoroUI(); updateStopwatchUI(); updateCountdownUI();
+  };
+
+  /* ---------- Notifications ---------- */
+  const notify = (title, body) => {
+    if (!state.settings.notifications || !("Notification" in window)) return;
+    if (Notification.permission === "granted") {
+      try { new Notification(title, { body, icon: "favicon.svg" }); } catch {}
+    }
+  };
+  // Reminder check every minute
+  const checkReminders = () => {
+    if (!state.settings.notifications) return;
+    const now = Date.now();
+    state.tasks.forEach(t => {
+      if (t.completed || t.archived || t.trashed || t.notified) return;
+      const due = dueTimestamp(t); if (!due) return;
+      // Notify 10 minutes before due, or if due time reached
+      const window = due - now;
+      if (window <= 10*60*1000 && window > -30*1000) {
+        notify("Task due soon", `${t.title} — ${fmtDateTime(new Date(due).toISOString())}`);
+        t.notified = true;
+        persist();
+      }
+    });
+  };
+
+  /* ---------- Tips & quotes ---------- */
+  const refreshTip = () => {
+    const q = QUOTES[Math.floor(Math.random()*QUOTES.length)];
+    const tip = TIPS[Math.floor(Math.random()*TIPS.length)];
+    $("#tip-title").textContent = "Boost your day";
+    $("#daily-quote").innerHTML = `"${escapeHtml(q.q)}" <br /><small style="color:var(--text-3);font-style:normal">— ${escapeHtml(q.a)}</small>`;
+    $("#daily-tip").textContent = tip;
+  };
+
+  /* ---------- Keyboard shortcuts ---------- */
+  const wireKeyboard = () => {
+    document.addEventListener("keydown", (e) => {
+      // Modal escape
+      if (e.key === "Escape") {
+        if ($$(".modal").some(m => !m.hidden)) { closeAllModals(); return; }
+        if (state.ui.selected.size > 0) { state.ui.selected.clear(); renderTasks(); }
+      }
+      // If typing in an input, only handle specific combos
+      const inField = ["INPUT","TEXTAREA","SELECT"].includes((e.target || {}).tagName);
+      if (inField) {
+        if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+          const modal = $("#task-modal");
+          if (!modal.hidden) { e.preventDefault(); $("#task-form").requestSubmit(); }
+        }
+        return;
+      }
+      if (e.key === "n" || e.key === "N") { e.preventDefault(); openCreateTask(); }
+      else if (e.key === "/") { e.preventDefault(); $("#search-input").focus(); }
+      else if (e.key === "Delete" && state.ui.selected.size > 0) {
+        e.preventDefault();
+        $("#bulk-delete").click();
+      }
+    });
+  };
+
+  /* ---------- Modal wiring ---------- */
+  const wireModals = () => {
+    // Close on backdrop / [data-close]
+    $$(".modal").forEach(m => {
+      m.addEventListener("click", (e) => {
+        if (e.target.matches("[data-close]")) closeModal(m.id);
+      });
+    });
+    $("#open-create-task").addEventListener("click", openCreateTask);
+    $("#empty-create-btn").addEventListener("click", openCreateTask);
+    $("#task-form").addEventListener("submit", submitTask);
+    $("#add-category-btn").addEventListener("click", openCategoryModal);
+    $("#category-form").addEventListener("submit", submitCategory);
+    $("#open-settings").addEventListener("click", () => { renderAccentSwatches(); openModal("settings-modal"); });
+    $("#open-timers").addEventListener("click", () => openModal("timers-modal"));
+    $("#open-achievements").addEventListener("click", () => { renderAchievements(); openModal("achievements-modal"); });
+  };
+
+  /* ---------- Progress period tabs ---------- */
+  const wireProgress = () => {
+    $$('[data-period]').forEach(b => b.addEventListener("click", () => {
+      $$('[data-period]').forEach(x => x.classList.remove("active"));
+      b.classList.add("active");
+      state.ui.progressPeriod = b.dataset.period; persist();
+      updateProgressRing();
+    }));
+    $("#refresh-tip").addEventListener("click", refreshTip);
+  };
+
+  /* ---------- Calendar wiring ---------- */
+  const wireCalendar = () => {
+    $("#cal-prev").addEventListener("click", () => { state.ui.calMonth -= 1; if (state.ui.calMonth < 0) { state.ui.calMonth = 11; state.ui.calYear -= 1; } renderCalendar(); });
+    $("#cal-next").addEventListener("click", () => { state.ui.calMonth += 1; if (state.ui.calMonth > 11) { state.ui.calMonth = 0; state.ui.calYear += 1; } renderCalendar(); });
+    $("#cal-today").addEventListener("click", () => { const d=new Date(); state.ui.calMonth=d.getMonth(); state.ui.calYear=d.getFullYear(); renderCalendar(); });
+  };
+
+  /* ---------- Sidebar wiring ---------- */
+  const wireSidebar = () => {
+    $$(".side-item[data-view]:not(.category-list [data-view])").forEach(b => b.addEventListener("click", () => setView(b.dataset.view)));
+    // Delegated for category items handled in renderCategories
+    $("#sidebar-open").addEventListener("click", () => $("#sidebar").classList.add("open"));
+    $("#sidebar-close").addEventListener("click", () => $("#sidebar").classList.remove("open"));
+    // Theme toggle top-right
+    $("#toggle-theme").addEventListener("click", () => {
+      const cur = state.settings.theme;
+      const next = cur === "dark" ? "light" : cur === "light" ? "auto" : "dark";
+      state.settings.theme = next; persist(); applyTheme();
+      toast("Theme changed", `Switched to ${next}`, "info", 1500);
+    });
+  };
+
+  /* ---------- Ripple ---------- */
+  const wireRipple = () => {
+    document.addEventListener("click", (e) => {
+      const btn = e.target.closest(".btn-primary, .btn-ghost");
+      if (!btn) return;
+      const rect = btn.getBoundingClientRect();
+      btn.style.setProperty("--rx", `${e.clientX - rect.left}px`);
+      btn.style.setProperty("--ry", `${e.clientY - rect.top}px`);
+      btn.classList.add("rippling");
+      setTimeout(() => btn.classList.remove("rippling"), 600);
+    });
+  };
+
+  /* ---------- Render all ---------- */
+  const renderAll = () => {
+    renderCategories();
+    renderTasks();
+    renderCalendar();
+    renderStats();
+    renderCounts();
+  };
+
+  /* ---------- Init ---------- */
+  const init = () => {
+    // Migrate stats catsCreated if categories already exist
+    if (state.stats.catsCreated < state.categories.length) state.stats.catsCreated = state.categories.length;
+
+    applyTheme();
+    renderAll();
+    refreshTip();
+    wireToolbar();
+    wireBulk();
+    wireModals();
+    wireSettings();
+    wireTimers();
+    wireProgress();
+    wireCalendar();
+    wireSidebar();
+    wireKeyboard();
+    wireRipple();
+
+    // Restore filter/sort UI state
+    $("#sort-select").value = state.ui.sort;
+    $$("#filter-chips .chip").forEach(c => c.classList.toggle("active", c.dataset.filter === state.ui.filter));
+    $$('[data-period]').forEach(b => b.classList.toggle("active", b.dataset.period === state.ui.progressPeriod));
+
+    // Reminders every 30s
+    setInterval(checkReminders, 30_000);
+    checkReminders();
+
+    // Auto-refresh at midnight rollover (for streak/today calcs)
+    setInterval(() => { renderStats(); renderCalendar(); }, 60_000);
+
+    // Listen to system theme changes when auto
+    if (window.matchMedia) {
+      window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => {
+        if (state.settings.theme === "auto") applyTheme();
+      });
+    }
+  };
+
+  document.addEventListener("DOMContentLoaded", init);
+})();
